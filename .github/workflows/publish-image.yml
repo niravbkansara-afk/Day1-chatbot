@@ -1,4 +1,4 @@
-name: Build, scan, publish, and deploy image
+name: Build, scan, and publish image
 
 on:
   push:
