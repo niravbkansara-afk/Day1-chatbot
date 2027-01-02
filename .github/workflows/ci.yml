@@ -8,32 +8,129 @@ on:
 permissions:
   contents: read
 
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.76.1
+
 jobs:
   checks:
     runs-on: ubuntu-latest
-
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-        
-      - name: Scan for secrets
-        run: |
-          docker run --rm \
-            --volume "$PWD:/repo:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.24.3 \
-            dir --redact --exit-code 1 /repo
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+          persist-credentials: false
 
       - name: Install dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python3 -m venv "$RUNNER_TEMP/app-venv"
+          "$RUNNER_TEMP/app-venv/bin/python" -m pip install -r requirements.txt
 
       - name: Check Python syntax
-        run: python -m compileall -q app.py llm_client.py
+        run: python3 -m compileall -q app.py llm_client.py
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Block on detected secrets
+        run: |
+          docker run --rm \
+            --volume "$PWD:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.24.3@sha256:e1b35e12a8c6fa8901f060459cfb6b2fc4c484d3afbe3b029733a3bbfab07055 \
+            dir --redact --exit-code 1 /repo
+
+  code-security:
+    name: Python security scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Bandit
+        run: |
+          python3 -m venv "$RUNNER_TEMP/bandit-venv"
+          "$RUNNER_TEMP/bandit-venv/bin/python" -m pip install bandit==1.8.6
+
+      - name: Report Python findings at all severities
+        run: |
+          "$RUNNER_TEMP/bandit-venv/bin/python" -m bandit app.py llm_client.py --exit-zero
+
+      - name: Block on high severity Python findings
+        run: |
+          "$RUNNER_TEMP/bandit-venv/bin/python" -m bandit app.py llm_client.py --severity-level high
+
+  dependencies:
+    name: Dependency scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Report dependency warnings
+        run: |
+          docker run --rm \
+            --volume "$PWD:/repo:ro" \
+            --volume "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+            "$TRIVY_IMAGE" fs --scanners vuln --no-progress \
+            --severity UNKNOWN,LOW,MEDIUM --exit-code 0 /repo
+
+      - name: Block on high or critical dependency findings
+        run: |
+          docker run --rm \
+            --volume "$PWD:/repo:ro" \
+            --volume "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+            "$TRIVY_IMAGE" fs --scanners vuln --no-progress \
+            --severity HIGH,CRITICAL --exit-code 1 /repo
+
+  dockerfile-lint:
+    name: Dockerfile lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Report lint warnings and block on errors
+        run: |
+          docker run --rm -i hadolint/hadolint:v2.12.0 \
+            --failure-threshold error - < Dockerfile
+
+  image:
+    name: Container image scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and save PR image for scanning
+        run: |
+          docker build --tag day1-chatbot:pr .
+          docker save --output "$RUNNER_TEMP/chatbot-image.tar" day1-chatbot:pr
+
+      - name: Report image warnings
+        run: |
+          docker run --rm \
+            --volume "$RUNNER_TEMP/chatbot-image.tar:/image.tar:ro" \
+            --volume "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+            "$TRIVY_IMAGE" image --input /image.tar --scanners vuln --no-progress \
+            --severity UNKNOWN,LOW,MEDIUM --exit-code 0
+
+      - name: Block on high or critical image findings
+        run: |
+          docker run --rm \
+            --volume "$RUNNER_TEMP/chatbot-image.tar:/image.tar:ro" \
+            --volume "$RUNNER_TEMP/trivy-cache:/root/.cache/trivy" \
+            "$TRIVY_IMAGE" image --input /image.tar --scanners vuln --no-progress \
+            --severity HIGH,CRITICAL --exit-code 1
