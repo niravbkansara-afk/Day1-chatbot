@@ -3,7 +3,7 @@ FROM ${PYTHON_IMAGE} AS builder
 
 WORKDIR /install
 COPY requirements.txt .
-RUN python -m pip install --no-cache-dir --only-binary=:all: \
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-binary=watchdog \
     --prefix=/install/packages -r requirements.txt
 
 FROM ${PYTHON_IMAGE}
