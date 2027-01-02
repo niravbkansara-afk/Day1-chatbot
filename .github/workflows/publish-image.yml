@@ -193,4 +193,199 @@ jobs:
             --command-id "$COMMAND_ID" \
             --instance-id "$INSTANCE_ID" \
             --query '{Status:Status,Output:StandardOutputContent}' \
+            --output jsonname: Build, scan, and publish image
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: chatbot-production
+  cancel-in-progress: false
+
+jobs:
+  build-scan-push:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Set lowercase image name
+        id: image
+        shell: bash
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: ${{ steps.image.outputs.name }}:${{ github.sha }}
+
+      - name: Scan image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.image.outputs.name }}:${{ github.sha }}
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Push image to GHCR
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: docker push "$IMAGE_NAME:$IMAGE_TAG"
+
+  deploy:
+    name: Deploy to EC2 through SSM
+    needs: build-scan-push
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Deploy through Systems Manager
+        shell: bash
+        env:
+          INSTANCE_ID: i-037ccd0e6b097f635
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          REMOTE_SCRIPT=$(cat <<'REMOTE'
+          set -eu
+          APP_DIR=/opt/day1-chatbot
+          IMAGE_TAG=__IMAGE_TAG__
+
+          install -d -m 0750 "$APP_DIR"
+
+          if ! command -v curl >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y curl
+          fi
+
+          curl -fsSL \
+            "https://raw.githubusercontent.com/UGUP/Day1-chatbot/$IMAGE_TAG/docker-compose.yml" \
+            -o "$APP_DIR/docker-compose.yml"
+
+          GROQ_API_KEY=$(aws ssm get-parameter \
+            --name chatbot-groq-api-key \
+            --with-decryption \
+            --query 'Parameter.Value' \
+            --output text \
+            --region ap-south-1)
+
+          if [ -z "$GROQ_API_KEY" ] || [ "$GROQ_API_KEY" = "None" ]; then
+            echo "Could not retrieve the chatbot parameter."
+            exit 1
+          fi
+
+          umask 077
+          printf 'GROQ_API_KEY=%s\nGROQ_MODEL=%s\n' \
+            "$GROQ_API_KEY" 'openai/gpt-oss-20b' > "$APP_DIR/.env"
+          unset GROQ_API_KEY
+
+          cd "$APP_DIR"
+
+          OLD_IMAGE=$(docker inspect --format '{{.Config.Image}}' chatbot 2>/dev/null || true)
+          OLD_TAG=
+          case "$OLD_IMAGE" in
+            ghcr.io/ugup/day1-chatbot:*) OLD_TAG=${OLD_IMAGE##*:} ;;
+          esac
+
+          IMAGE_TAG="$IMAGE_TAG" docker compose pull
+
+          if ! IMAGE_TAG="$IMAGE_TAG" docker compose up -d --no-build; then
+            echo "New container failed to start; restoring the previous image."
+            if [ -n "$OLD_TAG" ]; then
+              IMAGE_TAG="$OLD_TAG" docker compose pull || true
+              IMAGE_TAG="$OLD_TAG" docker compose up -d --no-build || true
+            else
+              docker compose down || true
+            fi
+            exit 1
+          fi
+
+          HEALTH_STATUS=unknown
+          for attempt in $(seq 1 30); do
+            HEALTH_STATUS=$(docker inspect \
+              --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}no-healthcheck{{end}}' \
+              chatbot 2>/dev/null || echo missing)
+
+            if [ "$HEALTH_STATUS" = healthy ]; then
+              break
+            fi
+
+            sleep 5
+          done
+
+          if [ "$HEALTH_STATUS" != healthy ]; then
+            echo "New container health check failed: $HEALTH_STATUS"
+            echo "Restoring the previous image."
+
+            if [ -n "$OLD_TAG" ]; then
+              IMAGE_TAG="$OLD_TAG" docker compose pull || true
+              IMAGE_TAG="$OLD_TAG" docker compose up -d --no-build || true
+            else
+              docker compose down || true
+            fi
+
+            exit 1
+          fi
+
+          echo "Healthy container running image tag $IMAGE_TAG"
+          REMOTE
+          )
+
+          REMOTE_SCRIPT="${REMOTE_SCRIPT//__IMAGE_TAG__/$IMAGE_TAG}"
+          PARAMETERS=$(jq -cn --arg script "$REMOTE_SCRIPT" '{commands: [$script]}')
+
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "Deploy chatbot commit $IMAGE_TAG" \
+            --parameters "$PARAMETERS" \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM command ID: $COMMAND_ID"
+
+          if ! aws ssm wait command-executed \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$INSTANCE_ID"; then
+            aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$INSTANCE_ID" \
+              --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+              --output json || true
+            exit 1
+          fi
+
+          aws ssm get-command-invocation \
+            --command-id "$COMMAND_ID" \
+            --instance-id "$INSTANCE_ID" \
+            --query '{Status:Status,Output:StandardOutputContent}' \
             --output json
