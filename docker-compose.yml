@@ -1,46 +1,30 @@
-
 services:
   chatbot:
-    # Image name and tag
-    image: upma121/chatbot:v1
-
-    # Build image from Dockerfile
-    build:
-      context: .
-      dockerfile: Dockerfile
-
+    image: ghcr.io/ugup/day1-chatbot:${IMAGE_TAG:?IMAGE_TAG is required}
     container_name: chatbot
 
-    # Port mapping
     ports:
       - "8501:8501"
 
-    # Pass environment variables at runtime
     env_file:
       - .env
 
-    # Restart policy
     restart: unless-stopped
 
-    # CPU and memory limits
     cpus: 1.0
     mem_limit: 512m
 
-    # Log rotation
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
 
-    # Read-only root filesystem
     read_only: true
 
-    # Writable temporary directory
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=64m
 
-    # Runtime environment configuration
     environment:
       HOME: /tmp
       PYTHONDONTWRITEBYTECODE: "1"
