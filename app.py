@@ -8,9 +8,6 @@ import streamlit as st
 
 from llm_client import ask_llm, get_model_name
 
-# adding temporary secrets to verify the scans working 
-TOKEN = "ghp_Q7mN2vR9xK4pL8sT3wY6bD1fJ5hA0eC7zPq6"
-
 st.set_page_config(page_title="Groq Chatbot", page_icon="💬")
 st.title("💬 Simple LLM Chatbot")
 st.caption(f"Powered by Groq · model: `{get_model_name()}`")
