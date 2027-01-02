@@ -1,5 +1,7 @@
 # 💬 Simple LLM Chatbot (Groq + Streamlit)
 
+
+
 A basic LLM application: a chat web page built with **Streamlit** that sends your questions to an LLM through the **Groq API** and shows the answer along with the **token usage** for each call.
 
 - 📐 Architecture diagram: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
