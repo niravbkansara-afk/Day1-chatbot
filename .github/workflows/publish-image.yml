@@ -51,6 +51,25 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
+      - name: Generate release SBOM
+        env:
+          RELEASE_IMAGE: ${{ steps.image.outputs.name }}:${{ github.sha }}
+        run: |
+          docker save --output "$RUNNER_TEMP/release-image.tar" "$RELEASE_IMAGE"
+          docker run --rm \
+            --volume "$RUNNER_TEMP/release-image.tar:/image.tar:ro" \
+            aquasec/trivy:0.76.1 \
+            image --input /image.tar --format cyclonedx --no-progress \
+            > "$RUNNER_TEMP/sbom-${GITHUB_SHA}.cdx.json"
+
+      - name: Upload release SBOM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: sbom-${{ github.sha }}
+          path: ${{ runner.temp }}/sbom-${{ github.sha }}.cdx.json
+          if-no-files-found: error
+          overwrite: true
+
       - name: Push image to GHCR
         env:
           IMAGE_NAME: ${{ steps.image.outputs.name }}
