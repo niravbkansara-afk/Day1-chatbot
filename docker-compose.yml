@@ -2,7 +2,7 @@
 services:
   chatbot:
     # Image name and tag
-    image: upma121/chatbot:v1
+    image: ghcr.io/ugup/day1-chatbot:${IMAGE_TAG:?IMAGE_TAG is required}
 
     # Build image from Dockerfile
     build:
