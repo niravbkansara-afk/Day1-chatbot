@@ -1,18 +1,22 @@
-FROM python:3.12-slim AS builder
+ARG PYTHON_IMAGE=python:3.12-alpine3.25
+FROM ${PYTHON_IMAGE} AS builder
 
 WORKDIR /install
 COPY requirements.txt .
-RUN pip install --no-cache-dir --prefix=/install/packages -r requirements.txt
+RUN python -m pip install --no-cache-dir --only-binary=:all: --no-binary=watchdog \
+    --prefix=/install/packages -r requirements.txt
 
-FROM python:3.12-slim
+FROM ${PYTHON_IMAGE}
+
+RUN apk upgrade --no-cache \
+    && apk add --no-cache libgcc libstdc++ \
+    && addgroup -S appuser \
+    && adduser -S -D -G appuser appuser
 
 WORKDIR /app
 
 COPY --from=builder /install/packages /usr/local
-COPY app.py llm_client.py ./
-
-RUN useradd --create-home appuser \
-    && chown -R appuser:appuser /app
+COPY --chown=appuser:appuser app.py llm_client.py ./
 
 USER appuser
 
